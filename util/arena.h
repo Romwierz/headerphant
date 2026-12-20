@@ -28,6 +28,7 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdlib.h>
 
 typedef enum {
 	ARENA_ERR_OK,
@@ -41,7 +42,13 @@ typedef enum {
  * - `size_t n`: Capacity in bytes.
  * - `size_t len`: Bytes allocated since initialization or reset.
  */
-typedef struct arena_s arena_t;
+typedef struct arena_s {
+    unsigned char *base;
+    unsigned char *pos;
+    arena_err_e err;
+    size_t n;
+    size_t len;
+} arena_t;
 
 /**
  * @brief Initialize an empty arena in caller-provided storage.
@@ -49,7 +56,18 @@ typedef struct arena_s arena_t;
  * @param[in] n Capacity in bytes.
  * @post err is ARENA_ERR_ALLOC if backing storage cannot be allocated.
  */
-static inline void arena_pinit(arena_t *const are, const size_t n);
+static inline void arena_pinit(arena_t *const are, const size_t n) {
+    // Initialize with zeros (calloc) or not (malloc)?
+    are->base = (unsigned char *)calloc(n, sizeof(unsigned char));
+    if (are->base == NULL) {
+        are->err = ARENA_ERR_ALLOC;
+        return;
+    }
+    are->pos = are->base;
+    are->n = n;
+    are->len = 0;
+    are->err = ARENA_ERR_OK;
+}
 
 /**
  * @brief Initialize an empty arena.
@@ -57,7 +75,14 @@ static inline void arena_pinit(arena_t *const are, const size_t n);
  * @return Arena to release with arena_destroy(are, true), or NULL if the arena object cannot be allocated.
  * @post On backing storage allocation failure, the returned arena has err set to ARENA_ERR_ALLOC.
  */
-static inline arena_t *arena_init(const size_t n);
+static inline arena_t *arena_init(const size_t n) {
+    // Initialize with zeros (calloc) or not (malloc)?
+    arena_t *new_are = (arena_t *)calloc(1, sizeof(arena_t));
+    if (new_are == NULL)
+        return NULL;
+    arena_pinit(new_are, n);
+    return new_are;
+}
 
 /**
  * @brief Discard allocations while retaining arena storage.
@@ -65,14 +90,26 @@ static inline arena_t *arena_init(const size_t n);
  * @post Clear len and restore ARENA_ERR_OK. The next allocation reuses the start
  * of the same storage with the full capacity available.
  */
-static inline void arena_reset(arena_t *const are);
+static inline void arena_reset(arena_t *const are) {
+    are->pos = are->base;
+    are->len = 0;
+    are->err = ARENA_ERR_OK;
+}
 
 /**
  * @brief Free the arena's backing storage.
  * @param[in,out] are Initialized arena or NULL.
  * @param[in] free_self Free the arena object if true or reset it if false.
  */
-static inline void arena_destroy(arena_t *const are, const bool free_self);
+static inline void arena_destroy(arena_t *const are, const bool free_self) {
+    if (are == NULL)
+        return;
+    free(are->base);
+    *are = (arena_t){0};
+    if (free_self) {
+        free(are);
+    }
+}
 
 /**
  * @brief Reserve len bytes until reset or destruction.
@@ -83,4 +120,14 @@ static inline void arena_destroy(arena_t *const are, const bool free_self);
  * @post Even for a request of SIZE_MAX bytes, failure sets ARENA_ERR_ALLOC without
  * changing len, capacity or previous allocations.
  */
-static inline void *arena_alloc(arena_t *const are, const size_t len);
+static inline void *arena_alloc(arena_t *const are, const size_t len) {
+    void *ret = are->pos;
+    if (len > are->n - are->len) {
+        are->err = ARENA_ERR_ALLOC;
+        return NULL;
+    }
+    are->pos += len;
+    are->len += len;
+    are->err = ARENA_ERR_OK;
+    return ret;
+}
